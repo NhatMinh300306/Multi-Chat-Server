@@ -144,58 +144,61 @@ static int set_client_nickname(Client *client_ptr, const char *new_nickname, cha
     return 0;
 }
 
-static void handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
-    // Changing name
-    if(strcmp(line, "/nick") == 0){
-        const char *usage = "*Usage: /nick <name> \n ";
+static void cmd_nick(Client *client_ptr, uint16_t client_port, const char *cmd) {
+    if (strcmp(cmd, "/nick") == 0) {
+        const char *usage = "* Usage: /nick <name>\n";
         (void)send_all(client_ptr->fd, usage, strlen(usage));
-        return;
-    } 
-
-    if (strncmp(line, "/nick ", 6) == 0){
-        const char *new_nickname = line + 6;
-        if (!is_valid_nickname(new_nickname)){
-            const char *err = "*Invalid usage name\n";
-            (void)send_all(client_ptr->fd, err, strlen(err));
-            return;
-        }
-
-        char old_nickname[NAME_LENGTH];
-        if (set_client_nickname(client_ptr, new_nickname, old_nickname, sizeof(old_nickname)) < 0){
-            const char *err = "*Can't change to this name\n";
-            (void)send_all(client_ptr->fd, err, strlen(err));
-            return;
-        }
-
-        // When successfully changed name -> inform
-        printf("Port - %u changed name from %s to %s\n", client_port, old_nickname, new_nickname);
-
-        if (strcmp(old_nickname, new_nickname) != 0) {
-            char notice[NAME_LENGTH * 2 + 64];
-            int notice_len = snprintf(notice, sizeof(notice),
-                                      "* %s is now known as %s\n",
-                                      old_nickname, new_nickname);
-            if (notice_len > 0) {
-                size_t send_len = (size_t)notice_len;
-                if (send_len >= sizeof(notice)) {
-                    send_len = sizeof(notice) - 1;
-                }
-                broadcast_message(notice, send_len, client_ptr->fd);
-            }
-        }
-
-        char ok_msg[NAME_LENGTH + 32];
-        int ok_len = snprintf(ok_msg, sizeof(ok_msg), "* Nickname changed to %s\n", new_nickname);
-        if (ok_len > 0) {
-            size_t send_len = (size_t)ok_len;
-            if (send_len >= sizeof(ok_msg)) {
-            send_len = sizeof(ok_msg) - 1;
-            }
-        (void)send_all(client_ptr->fd, ok_msg, send_len);
-        }
         return;
     }
 
+    const char *new_nickname = cmd + 6;
+    if (!is_valid_nickname(new_nickname)) {
+        const char *err = "* Invalid usage name\n";
+        (void)send_all(client_ptr->fd, err, strlen(err));
+        return;
+    }
+
+    char old_nickname[NAME_LENGTH];
+    if (set_client_nickname(client_ptr, new_nickname, old_nickname, sizeof(old_nickname)) < 0) {
+        const char *err = "* Can't change to this name\n";
+        (void)send_all(client_ptr->fd, err, strlen(err));
+        return;
+    }
+
+    // When successfully changed name -> inform
+    printf("Port - %u changed name from %s to %s\n", client_port, old_nickname, new_nickname);
+
+    if (strcmp(old_nickname, new_nickname) != 0) {
+        char notice[NAME_LENGTH * 2 + 64];
+        int notice_len = snprintf(notice, sizeof(notice),
+                                  "* %s is now known as %s\n",
+                                  old_nickname, new_nickname);
+        if (notice_len > 0) {
+            size_t send_len = (size_t)notice_len;
+            if (send_len >= sizeof(notice)) {
+                send_len = sizeof(notice) - 1;
+            }
+            broadcast_message(notice, send_len, client_ptr->fd);
+        }
+    }
+
+    char ok_msg[NAME_LENGTH + 32];
+    int ok_len = snprintf(ok_msg, sizeof(ok_msg), "* Nickname changed to %s\n", new_nickname);
+    if (ok_len > 0) {
+        size_t send_len = (size_t)ok_len;
+        if (send_len >= sizeof(ok_msg)) {
+            send_len = sizeof(ok_msg) - 1;
+        }
+        (void)send_all(client_ptr->fd, ok_msg, send_len);
+    }
+}
+
+static void handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
+    // Changing name
+    if (strcmp(line, "/nick") == 0 || strncmp(line, "/nick ", 6) == 0){
+        cmd_nick(client_ptr, client_port, line);
+        return;
+    }
 
     // Normal message
     char nick[NAME_LENGTH];
@@ -267,7 +270,6 @@ static void *handle_client(void* client_args) {
             size_t consumed = line_len + 1;            
 
             if (dropping_long_line) {
-               
                 dropping_long_line = 0;
             } else {
                 
