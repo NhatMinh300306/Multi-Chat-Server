@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <ctype.h>
 
 #include "common.h"
 
@@ -49,10 +50,10 @@ static int remove_client(Client *client_ptr){
     return ret;
 }
 
-static int send_all(int fd, const char *buf, size_t len) {
+static int send_all(int fd, const char *buf, size_t buf_len) {
     size_t total = 0;
-    while (total < len) {
-        ssize_t n = send(fd, buf + total, len - total, 0);
+    while (total < buf_len) {
+        ssize_t n = send(fd, buf + total, buf_len - total, 0);
         if (n < 0) {
             if (errno == EINTR) {
                 continue;
@@ -64,60 +65,229 @@ static int send_all(int fd, const char *buf, size_t len) {
     return 0;
 }
 
-static void broadcast_message(const char *msg, size_t len, int except_fd){
+static void broadcast_message(const char *msg, size_t msg_len, int except_fd){
+    int targets_fd[MAXIMUM_CLIENTS];
+    int i;
+    int count = 0;
+
     pthread_mutex_lock(&mutex_client);
 
-    for(int i = 0; i < MAXIMUM_CLIENTS; i++){
+    for(i = 0; i < MAXIMUM_CLIENTS; i++){
         if (client_arr[i] == NULL || client_arr[i]->fd == except_fd){
             continue;
         }
-        if (send_all(client_arr[i]->fd, msg, len) < 0){
-            perror("broadcast send_all");
+        targets_fd[count++] = client_arr[i]->fd;
+    }
+    pthread_mutex_unlock(&mutex_client);
+
+    for(i = 0; i < count; i++){
+        if(send_all(targets_fd[i], msg, msg_len)){
+            perror("broadcast_sendall");
+        }
+    }
+}
+
+static int is_valid_nickname(const char *nickname){
+    int len = strlen(nickname);
+    if (len == 0){
+        printf("Invalid Name\n");
+        return 0;
+    }
+
+    if (len > NAME_LENGTH - 1){
+        printf("Name too long");
+        return 0;
+    }
+
+    for(int i = 0; i < len; i++){
+        unsigned char c = (unsigned char)nickname[i];
+
+        if (!isalnum(c)){
+            perror("There must not be a space in your name");
+            return 0;
         }
     }
 
+    return 1; // Success - In 'is_...' functice, return 1 means "success", 0 means "error";
+}
+
+static int set_client_nickname(Client *client_ptr, const char *new_nickname, char *old_nickname, size_t old_nickname_len){
+    pthread_mutex_lock(&mutex_client);
+    for(int i = 0; i < MAXIMUM_CLIENTS - 1; i++){
+        if (client_arr[i] == NULL || client_arr[i] == client_ptr){
+            continue;
+        }
+
+        if (strcmp(client_arr[i]->nickname, new_nickname) == 0){
+            pthread_mutex_unlock(&mutex_client);
+            printf("Same name already exists\n");
+            return -1; // Failed
+        }
+    }
+
+
+    // Save old name -> inform other clients and server
+    if (old_nickname != NULL && old_nickname_len > 0){
+        (void)snprintf(old_nickname, old_nickname_len, "%s", client_ptr->nickname);
+    }
+
+    // Changing name
+    int check = snprintf(client_ptr->nickname, sizeof(client_ptr->nickname), "%s", new_nickname);
+
+    if (check < 0 || (size_t)check > sizeof(client_ptr->nickname)){
+        perror("Error changing name");
+        pthread_mutex_unlock(&mutex_client);
+        return -1;
+    }
+
     pthread_mutex_unlock(&mutex_client);
+    return 0;
+}
+
+static void handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
+    // Changing name
+    if(strcmp(line, "/nick") == 0){
+        const char *usage = "*Usage: /nick <name> \n ";
+        (void)send_all(client_ptr->fd, usage, strlen(usage));
+        return;
+    } 
+
+    if (strncmp(line, "/nick ", 6) == 0){
+        const char *new_nickname = line + 6;
+        if (!is_valid_nickname(new_nickname)){
+            const char *err = "*Invalid usage name\n";
+            (void)send_all(client_ptr->fd, err, strlen(err));
+            return;
+        }
+
+        char old_nickname[NAME_LENGTH];
+        if (set_client_nickname(client_ptr, new_nickname, old_nickname, sizeof(old_nickname)) < 0){
+            const char *err = "*Can't change to this name\n";
+            (void)send_all(client_ptr->fd, err, strlen(err));
+            return;
+        }
+
+        // When successfully changed name -> inform
+        printf("Port - %u changed name from %s to %s\n", client_port, old_nickname, new_nickname);
+
+        if (strcmp(old_nickname, new_nickname) != 0) {
+            char notice[NAME_LENGTH * 2 + 64];
+            int notice_len = snprintf(notice, sizeof(notice),
+                                      "* %s is now known as %s\n",
+                                      old_nickname, new_nickname);
+            if (notice_len > 0) {
+                size_t send_len = (size_t)notice_len;
+                if (send_len >= sizeof(notice)) {
+                    send_len = sizeof(notice) - 1;
+                }
+                broadcast_message(notice, send_len, client_ptr->fd);
+            }
+        }
+
+        char ok_msg[NAME_LENGTH + 32];
+        int ok_len = snprintf(ok_msg, sizeof(ok_msg), "* Nickname changed to %s\n", new_nickname);
+        if (ok_len > 0) {
+            size_t send_len = (size_t)ok_len;
+            if (send_len >= sizeof(ok_msg)) {
+            send_len = sizeof(ok_msg) - 1;
+            }
+        (void)send_all(client_ptr->fd, ok_msg, send_len);
+        }
+        return;
+    }
+
+
+    // Normal message
+    char nick[NAME_LENGTH];
+
+    pthread_mutex_lock(&mutex_client);
+    (void)snprintf(nick, sizeof(nick), "%s", client_ptr->nickname);
+    pthread_mutex_unlock(&mutex_client);
+
+    printf("[%s - port: %u] Server received: %.*s\n", nick, client_port, (int)line_len, line);
+
+    char broadcast_msg[NAME_LENGTH + BUF_SIZE + 16];
+    int msg_len = snprintf(broadcast_msg, sizeof(broadcast_msg), "[%s] %.*s\n", nick, (int)line_len, line);
+
+
+    // Doan nay can doc lai
+    if (msg_len > 0){
+        size_t send_len = (size_t)msg_len;
+        if (send_len >= sizeof(broadcast_msg)) {
+            send_len = sizeof(broadcast_msg) - 1;
+        }
+        broadcast_message(broadcast_msg, send_len, client_ptr->fd);
+    }
 }
 
 static void *handle_client(void* client_args) {
     Client * client_ptr = (Client*)client_args;
     int client_fd = client_ptr->fd;
     in_port_t client_port = client_ptr->addr.sin_port;
+    client_port = ntohs((uint16_t)client_port);
 
-    char buf[BUF_SIZE];
+    char recv_buf[BUF_SIZE];
+    size_t used = 0;
+    int dropping_long_line = 0;
 
+
+    // Phan tich lai doan nay
     while (1) {
-        ssize_t n = recv(client_fd, buf, sizeof(buf), 0);
-        if (n > 0) {
-            char nick[NAME_LENGTH];
-
-            pthread_mutex_lock(&mutex_client);
-            (void)snprintf(nick, sizeof(nick), "%s", client_ptr->nickname);
-            pthread_mutex_unlock(&mutex_client);
-
-            char broadcast_msg[NAME_LENGTH + BUF_SIZE + 16]; // Combine nickname + message
-            int msg_len = snprintf(broadcast_msg, sizeof(broadcast_msg), "[%s] %.*s", nick, (int)n,buf);
-
-            printf("[%s - port: %d]Server received: %.*s\n", nick, client_port, (int)n,buf);
-            if (msg_len > 0){
-                broadcast_message(broadcast_msg, msg_len, client_fd);
-            }
-            /*
-            if (send_all(client_fd, buf, (size_t)n) < 0) {
-                perror("send_all");
-                break;
-            }
-            */
-            
-        } else if (n == 0) {
-            printf("Client disconnected.\n");
+        ssize_t n = recv(client_fd, recv_buf + used, sizeof(recv_buf) - used, 0);
+        if (n == 0){
+            printf("Client disconnected\n");
             break;
-        } else {
-            if (errno == EINTR) {
+        } 
+
+        if (n < 0){
+            if (errno == EINTR){
                 continue;
             }
             perror("recv");
             break;
+        }
+
+        used += (size_t)n;
+
+        while (1) {
+            char *nl = memchr(recv_buf, '\n', used);
+            if (nl == NULL) {
+                if (used == sizeof(recv_buf)) {
+                    if (!dropping_long_line) {
+                        const char *err = "* Error: message too long\n";
+                        (void)send_all(client_fd, err, strlen(err));
+                        dropping_long_line = 1;
+                    }
+                    used = 0; 
+                }
+                break; 
+            }
+
+            size_t line_len = (size_t)(nl - recv_buf); 
+            size_t consumed = line_len + 1;            
+
+            if (dropping_long_line) {
+               
+                dropping_long_line = 0;
+            } else {
+                
+                size_t clean_len = line_len;
+                if (clean_len > 0 && recv_buf[clean_len - 1] == '\r') {
+                    clean_len--;
+                }
+
+               
+                if (clean_len > 0) {
+                    recv_buf[clean_len] = '\0'; 
+                    handle_line(client_ptr, client_port, recv_buf, clean_len);
+                }
+            }
+
+            size_t remaining = used - consumed;
+            if (remaining > 0) {
+                memmove(recv_buf, recv_buf + consumed, remaining);
+            }
+            used = remaining;
         }
     }
     remove_client(client_ptr);
