@@ -65,6 +65,7 @@ static int send_all(int fd, const char *buf, size_t buf_len) {
     return 0;
 }
 
+// Send message to others clients and server
 static void broadcast_message(const char *msg, size_t msg_len, int except_fd){
     int targets_fd[MAXIMUM_CLIENTS];
     int i;
