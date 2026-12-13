@@ -194,6 +194,98 @@ static void cmd_nick(Client *client_ptr, uint16_t client_port, const char *cmd) 
     }
 }
 
+static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
+  const char  *usage = "* Usage: /msg <name> <message>\n";
+
+  if (strcmp(cmd, "/msg") == 0){
+    (void)send_all(client_ptr->fd, usage, strlen(usage));
+    return;
+  }
+
+  const char *dst_client_nickname = cmd + 5;
+  while (*dst_client_nickname == ' '){
+    dst_client_nickname++;
+  }
+  
+  // "/msg   " or "msg <name>"
+  const char *message = strchr(dst_client_nickname, ' ');
+  if (message == NULL){
+    (void)send_all(client_ptr->fd, usage, strlen(usage));
+    return;
+  }
+
+  // Name too long
+  size_t check_len = (size_t)(message - dst_client_nickname);
+  if (check_len == 0 || check_len >= NAME_LENGTH){
+    const char *err = "* Name too long\n";
+    (void)send_all(client_ptr->fd, err, strlen(err));
+    return;
+  }
+  
+  char target_nickname[NAME_LENGTH];
+  memcpy(target_nickname, dst_client_nickname, check_len);
+  target_nickname[check_len] = '\0';
+  
+
+  // "/msg <name>    "  
+  const char *message_start = message + 1;
+  while(*message_start == ' '){
+    message_start++;
+  }
+
+  if (*message_start == '\0'){
+    (void)send_all(client_ptr->fd, usage, strlen(usage));
+    return;
+  }
+
+  // Determine nickname of the send_len
+  char sender_nickname[NAME_LENGTH];
+  int target_fd = -1;
+
+  pthread_mutex_lock(&mutex_client);
+  (void)snprintf(sender_nickname, sizeof(sender_nickname), "%s", client_ptr->nickname);
+  for(int i = 0; i < MAXIMUM_CLIENTS; i++){
+    if(client_arr[i] == NULL){
+      continue;
+    }
+
+    if(strcmp(client_arr[i]->nickname, target_nickname) == 0){
+      target_fd = client_arr[i]->fd;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&mutex_client);
+  
+  if (target_fd < 0){
+    const char *err = "* The user you want to send message to doesn't exists\n";
+    (void)send_all(client_ptr->fd, err, strlen(err));
+    return;
+  }
+
+  // Send message to yourself
+  if (target_fd == client_ptr->fd){
+    const char *err = "* You can't message yourself\n";
+    (void)send_all(client_ptr->fd, err, strlen(err));
+    return;
+  }
+
+  char out_msg[NAME_LENGTH + BUF_SIZE + 32];
+  int out_len = snprintf(out_msg, sizeof(out_msg), "[%s -> you] %s\n", sender_nickname, message_start);
+  if (out_len > 0){
+    size_t send_len = (size_t)out_len;
+    if (send_len > sizeof(out_msg)){
+      send_len = sizeof(out_msg) - 1;
+    }
+    if (send_all(target_fd, out_msg, send_len) < 0){
+      const char *err = "* Can't send message\n";
+      (void)send_all(client_ptr->fd, err, strlen(err));
+      return;
+    }
+  }
+
+  printf("[%s - port: %u] private msg -> [%s]: %s\n", sender_nickname, client_port, target_nickname, message_start);
+}
+
 static void handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
     // Changing name
     if (strcmp(line, "/nick") == 0 || strncmp(line, "/nick ", 6) == 0){
@@ -201,6 +293,15 @@ static void handle_line(Client *client_ptr, uint16_t client_port, const char *li
         return;
     }
 
+    if (strcmp(line, "/msg") == 0 || strncmp(line, "/msg ", 5) == 0){
+        cmd_msg(client_ptr, client_port, line);
+        return;
+    }
+    
+    if (strcmp(line, "/list") == 0 || strncmp(line, "/list ", 6) == 0){
+        cmd_list(client_ptr, client_port, line);
+        return;
+    }
     // Normal message
     char nick[NAME_LENGTH];
 
