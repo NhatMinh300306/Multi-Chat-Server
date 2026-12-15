@@ -104,7 +104,7 @@ static int is_valid_nickname(const char *nickname){
         unsigned char c = (unsigned char)nickname[i];
 
         if (!isalnum(c)){
-            perror("There must not be a space in your name");
+            printf("There must not be a space in your name");
             return 0;
         }
     }
@@ -206,7 +206,7 @@ static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
   while (*dst_client_nickname == ' '){
     dst_client_nickname++;
   }
-  
+
   // "/msg   " or "msg <name>"
   const char *message = strchr(dst_client_nickname, ' ');
   if (message == NULL){
@@ -221,13 +221,13 @@ static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
     (void)send_all(client_ptr->fd, err, strlen(err));
     return;
   }
-  
+
   char target_nickname[NAME_LENGTH];
   memcpy(target_nickname, dst_client_nickname, check_len);
   target_nickname[check_len] = '\0';
-  
 
-  // "/msg <name>    "  
+
+  // "/msg <name>    "
   const char *message_start = message + 1;
   while(*message_start == ' '){
     message_start++;
@@ -255,7 +255,7 @@ static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
     }
   }
   pthread_mutex_unlock(&mutex_client);
-  
+
   if (target_fd < 0){
     const char *err = "* The user you want to send message to doesn't exists\n";
     (void)send_all(client_ptr->fd, err, strlen(err));
@@ -286,21 +286,80 @@ static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
   printf("[%s - port: %u] private msg -> [%s]: %s\n", sender_nickname, client_port, target_nickname, message_start);
 }
 
-static void handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
+static void cmd_list(Client *client_ptr, uint16_t client_port, const char *cmd){
+    const char *usage = "* Usage: /list\n";
+
+    if(strcmp(cmd, "/list") != 0){
+        (void)send_all(client_ptr->fd, usage, strlen(usage));
+        return;
+    }
+
+    char caller_nickname[NAME_LENGTH];
+    char online_client[MAXIMUM_CLIENTS][NAME_LENGTH];
+    int count = 0;
+
+    pthread_mutex_lock(&mutex_client);
+    (void)snprintf(caller_nickname, sizeof(caller_nickname), "%s", client_ptr->nickname);
+
+    for(int i = 0; i < MAXIMUM_CLIENTS; i++){
+        if(client_arr[i] == NULL){
+            continue;
+        }
+
+        (void)snprintf(online_client[count], sizeof(online_client[count]), "%s", client_arr[i]->nickname);
+        count++;
+    }
+    pthread_mutex_unlock(&mutex_client);
+
+    for(int i = 0; i < count; i++){
+        (void)send_all(client_ptr->fd, online_client[i], strlen(online_client[i]));
+        (void)send_all(client_ptr->fd, "\n", strlen("\n"));
+    }
+
+    printf("[%s - port: %u] listed all online clients\n", caller_nickname, client_port);
+}
+
+static int cmd_quit(Client *client_ptr, uint16_t client_port, const char *cmd){
+    const char *usage = "* Usage: /quit\n";
+
+    const char *bye_client = "* See you again!\n";
+
+    if (strcmp(cmd, "/quit") != 0){
+        (void)send_all(client_ptr->fd, usage, strlen(usage));
+        return 0;
+    }
+
+    char bye_client_nickname[NAME_LENGTH];
+
+    pthread_mutex_lock(&mutex_client);
+    (void)snprintf(bye_client_nickname, sizeof(bye_client_nickname), "%s", client_ptr->nickname);
+    pthread_mutex_unlock(&mutex_client);
+
+    (void)send_all(client_ptr->fd, bye_client, strlen(bye_client));
+
+    printf("[%s - port: %u] Left the server\n", bye_client_nickname, client_port);
+    return 1;
+}
+
+static int handle_line(Client *client_ptr, uint16_t client_port, const char *line, size_t line_len){
     // Changing name
     if (strcmp(line, "/nick") == 0 || strncmp(line, "/nick ", 6) == 0){
         cmd_nick(client_ptr, client_port, line);
-        return;
+        return 0;
     }
 
     if (strcmp(line, "/msg") == 0 || strncmp(line, "/msg ", 5) == 0){
         cmd_msg(client_ptr, client_port, line);
-        return;
+        return 0;
     }
-    
+
     if (strcmp(line, "/list") == 0 || strncmp(line, "/list ", 6) == 0){
         cmd_list(client_ptr, client_port, line);
-        return;
+        return 0;
+    }
+
+    if (strcmp(line, "/quit") == 0 || strncmp(line, "/quit ", 6) == 0){
+        return cmd_quit(client_ptr, client_port, line);
     }
     // Normal message
     char nick[NAME_LENGTH];
@@ -323,6 +382,8 @@ static void handle_line(Client *client_ptr, uint16_t client_port, const char *li
         }
         broadcast_message(broadcast_msg, send_len, client_ptr->fd);
     }
+
+    return 0;
 }
 
 static void *handle_client(void* client_args) {
@@ -335,14 +396,14 @@ static void *handle_client(void* client_args) {
     size_t used = 0;
     int dropping_long_line = 0;
 
-
+    int should_quit = 0;
     // Phan tich lai doan nay
     while (1) {
         ssize_t n = recv(client_fd, recv_buf + used, sizeof(recv_buf) - used, 0);
         if (n == 0){
             printf("Client disconnected\n");
             break;
-        } 
+        }
 
         if (n < 0){
             if (errno == EINTR){
@@ -363,28 +424,32 @@ static void *handle_client(void* client_args) {
                         (void)send_all(client_fd, err, strlen(err));
                         dropping_long_line = 1;
                     }
-                    used = 0; 
+                    used = 0;
                 }
-                break; 
+                break;
             }
 
-            size_t line_len = (size_t)(nl - recv_buf); 
-            size_t consumed = line_len + 1;            
+            size_t line_len = (size_t)(nl - recv_buf);
+            size_t consumed = line_len + 1;
 
             if (dropping_long_line) {
                 dropping_long_line = 0;
             } else {
-                
+
                 size_t clean_len = line_len;
                 if (clean_len > 0 && recv_buf[clean_len - 1] == '\r') {
                     clean_len--;
                 }
 
-               
+
                 if (clean_len > 0) {
-                    recv_buf[clean_len] = '\0'; 
-                    handle_line(client_ptr, client_port, recv_buf, clean_len);
+                    recv_buf[clean_len] = '\0';
+                    if (handle_line(client_ptr, client_port, recv_buf, clean_len) == 1){
+                        break;
+                        should_quit = 1;
+                    };
                 }
+                if (should_quit == 1) break;
             }
 
             size_t remaining = used - consumed;
@@ -467,7 +532,7 @@ int main(void) {
         client_ptr->fd = client_fd;
         client_ptr->addr = client_addr;
         (void)snprintf(client_ptr->nickname, sizeof(client_ptr->nickname), "New_User_%d", client_fd);
-            
+
 
         if(add_client(client_ptr) < 0){ // If reached MAXIMUM_CLIENTS
             perror("add_client");
@@ -487,7 +552,7 @@ int main(void) {
         }
 
         printf("Client connected: %s:%d\n", ip_str, ntohs(client_addr.sin_port));
-        
+
         pthread_detach(thread);
     }
 

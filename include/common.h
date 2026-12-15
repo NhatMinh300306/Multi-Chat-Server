@@ -7,14 +7,12 @@
 #define MAXIMUM_CLIENTS 10
 #define NAME_LENGTH 32
 
-struct Client{
+struct Client {
     int fd;
     struct sockaddr_in addr;
     char nickname[NAME_LENGTH];
-
 };
 
 typedef struct Client Client;
-
 
 #endif
