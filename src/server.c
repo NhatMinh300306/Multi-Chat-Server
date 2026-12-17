@@ -114,7 +114,7 @@ static int is_valid_nickname(const char *nickname){
 
 static int set_client_nickname(Client *client_ptr, const char *new_nickname, char *old_nickname, size_t old_nickname_len){
     pthread_mutex_lock(&mutex_client);
-    for(int i = 0; i < MAXIMUM_CLIENTS - 1; i++){
+    for(int i = 0; i < MAXIMUM_CLIENTS; i++){
         if (client_arr[i] == NULL || client_arr[i] == client_ptr){
             continue;
         }
@@ -135,7 +135,7 @@ static int set_client_nickname(Client *client_ptr, const char *new_nickname, cha
     // Changing name
     int check = snprintf(client_ptr->nickname, sizeof(client_ptr->nickname), "%s", new_nickname);
 
-    if (check < 0 || (size_t)check > sizeof(client_ptr->nickname)){
+    if (check < 0 || (size_t)check >= sizeof(client_ptr->nickname)){
         perror("Error changing name");
         pthread_mutex_unlock(&mutex_client);
         return -1;
@@ -273,7 +273,7 @@ static void cmd_msg(Client *client_ptr, uint16_t client_port, const char *cmd){
   int out_len = snprintf(out_msg, sizeof(out_msg), "[%s -> you] %s\n", sender_nickname, message_start);
   if (out_len > 0){
     size_t send_len = (size_t)out_len;
-    if (send_len > sizeof(out_msg)){
+    if (send_len >= sizeof(out_msg)){
       send_len = sizeof(out_msg) - 1;
     }
     if (send_all(target_fd, out_msg, send_len) < 0){
@@ -445,11 +445,10 @@ static void *handle_client(void* client_args) {
                 if (clean_len > 0) {
                     recv_buf[clean_len] = '\0';
                     if (handle_line(client_ptr, client_port, recv_buf, clean_len) == 1){
-                        break;
                         should_quit = 1;
+                        break;
                     };
                 }
-                if (should_quit == 1) break;
             }
 
             size_t remaining = used - consumed;
@@ -458,6 +457,7 @@ static void *handle_client(void* client_args) {
             }
             used = remaining;
         }
+        if (should_quit == 1) break;
     }
     remove_client(client_ptr);
     close(client_fd);
